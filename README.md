@@ -8,6 +8,12 @@ DSH、各类 IDE 插件）都能直接把它当 OpenAI 用。
 > 自己的工具链。仓库**不含**任何登录凭据、用户数据或上游密钥；使用前请确认你拥有该账号，
 > 并自行遵守 TeleAgent 的服务条款与当地法律。仅供个人自用，**不要**对外提供代理服务、
 > 转售额度或绕过计费。
+>
+> **⚠ 账号封禁风险（已实际发生）**：TeleAgent 上游会因**反代 API**等异常使用对账号做封禁。
+> 被封后上游返回 `HTTP 401` / `{"code":40109,"message":"current user is banned"}`，本代理
+> 无法绕过；官方客户端的提示是：
+> “检测到您的账户存在异常行为，如反代API等，已被封禁。如需申诉，请联系在线客服。”
+> 使用本工具的全部风险（包括账号被封）由使用者自行承担。
 
 ```
 客户端 (OpenAI 协议)
@@ -233,6 +239,28 @@ url: https://api.openai.com/v1/responses
 `~/.codex/cc-switch-model-catalog.json`（自动备份），所以新模型重启 Codex 后就能在模型选择器里
 看到；配置指向别家时不会动它，等 CC Switch 切换时再生成。
 
+### 如果出现 `40109` / `current user is banned`
+
+这**不是**代理或 Codex 的故障，而是 TeleAgent 上游对**账号**的封禁：
+
+```text
+HTTP 401
+{"code":40109,"message":"current user is banned"}
+```
+
+此时所有模型都会同时失败；流式请求在 Codex 里可能表现为：
+
+```text
+stream disconnected before completion: {"code":40109,"message":"current user is banned"}
+```
+
+官方客户端对 `40109` 的提示是「检测到您的账户存在异常行为，如反代API等，已被封禁。如需申诉，请联系在线客服。」
+重登、重启代理、换 token 或换模型都不能解除；本仓库不提供绕过方法。只能通过 TeleAgent 官方在线客服申诉。
+也不要用换号、换共享 gateway key 等方式继续反代来规避封禁。
+
+> 流式请求失败时，代理往往已经发出 HTTP 200 响应头，所以管理台/用量日志看起来是 `200`、`0 tokens`；
+> 实际错误在 SSE 流里（`response.failed`）。
+
 ## 模型
 
 | modelID | 名称 | 上下文 | 输出 | 积分倍率 | 建议 |
@@ -426,6 +454,8 @@ Windows 版与 macOS 版差异不大，但登录态来源不同：
 eport_final_files 会给产出文件追加「AI生成」，已加入禁用表（默认不会出现）；如自行放行 kernel 工具需注意。
 - **每轮固定开销**：kernel 会带自己的系统提示词与工具 schema（实测单轮 ~1.0–1.2 万 input tokens），
   按 `chat-flash` x0.1 计也不便宜；工具多轮时每轮都要重发。
+- **账号封禁**：上游已出现因反代 API 封禁账号的实际案例（`40109`）；封禁后所有模型同时不可用，
+  没有代码级解法，详见「安全与合规」。
 - **依赖桌面端登录**：JWT 过期（约 30 天）后需在桌面端重新登录；换账号后重启代理即可。
 - **依赖逆向**：桌面端升级可能改 kernel 协议，升级后先跑 `node tools/doctor.mjs`。
 - **仅 Windows 验证**：macOS 路径在 `lib/paths.mjs` 里预留了 `TeleAgent` 二进制名，但未实测。
@@ -441,7 +471,11 @@ eport_final_files 会给产出文件追加「AI生成」，已加入禁用表（
 - 管理台仅回环可访问，但仍不建议把 8787 端口通过内网穿透/反代暴露出去
 - 登录态只在进程内存中出现；含 token 的临时 payload 在 kernel 就绪后立即删除
 - 这是**自用**工具：不要对外暴露、不要分发账号额度、不要用于绕过计费。
-  与官方客户端相比，请求节奏、system 提示词、工具集合都不同，请自行评估账号风险。
+- **账号封禁（重要）**：TeleAgent 上游已对「反代 API」等异常使用执行账号级封禁。被封后上游返回
+  `HTTP 401` / `code 40109` / `current user is banned`；重登、重启代理、换模型均无效，
+  本仓库不提供绕过方法，只能通过 TeleAgent 官方在线客服申诉。
+  也不要用换号、换共享 gateway key 等方式规避封禁。与官方客户端相比，请求节奏、system prompt、
+  工具集合都不同，请自行评估账号风险。
 
 ## 目录
 

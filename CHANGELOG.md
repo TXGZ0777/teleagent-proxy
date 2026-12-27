@@ -16,6 +16,14 @@
   输出现在明确要求切换后重启 Codex（或新建会话），并给出用 `codex exec` 看到
   `provider: custom` 的核对方式。
 
+### Documentation
+
+- README 显著位置写明 TeleAgent 上游会因「反代 API」等异常使用封禁账号：上游返回
+  `HTTP 401` / `code 40109` / `current user is banned`，官方客户端对应提示为
+  “检测到您的账户存在异常行为，如反代API等，已被封禁。如需申诉，请联系在线客服。”
+  同时记录流式请求在 Codex 中表现为 `stream disconnected before completion`，以及只能走
+  TeleAgent 官方在线客服申诉、不要用换号/换共享 key 规避封禁。
+
 ### Changed
 
 - `GET /v1/models` 增加 `name` / `display_name` / `context_window` / `max_output_tokens`，
