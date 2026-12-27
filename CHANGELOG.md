@@ -1,5 +1,26 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- **CC Switch 里 Codex 只认 3 个 `chat-*` 模型**：`tools/ccswitch-provider.mjs` 把模型清单写死，
+  TeleAgent 桌面端后续下发的 `xing4.1-preview` / `qwen4-max` / `kimi-k3.1-pro-a` /
+  `deepseek-v4.1-flash-1214-53zmyk` 在 Codex 里选不到。现在直接读取桌面端
+  `model-catalog.json`（取不到才退回内置 3 个），同时带上正确的显示名和上下文长度；
+  `--apply` 在当前 Codex 配置指向本代理时还会同步刷新
+  `~/.codex/cc-switch-model-catalog.json`（自动备份）。
+- **切换 CC Switch 供应商后 Codex“连不上模型”**：Codex Desktop 只在启动时加载
+  `model_provider`，切完供应商不重启/新建会话时，请求仍发往 `api.openai.com` 并得到 401
+  （`Missing bearer or basic authentication in header`），本代理其实没收到请求。README 与工具
+  输出现在明确要求切换后重启 Codex（或新建会话），并给出用 `codex exec` 看到
+  `provider: custom` 的核对方式。
+
+### Changed
+
+- `GET /v1/models` 增加 `name` / `display_name` / `context_window` / `max_output_tokens`，
+  DSH 等支持模型发现的客户端不用再退回默认上下文长度。
+
 ## [0.3.2] - 2026-11-07
 
 ### Added

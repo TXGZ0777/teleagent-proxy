@@ -1,4 +1,4 @@
-﻿# Codex CLI 指向本地 TeleAgent 反代的示例配置
+# Codex CLI 指向本地 TeleAgent 反代的示例配置
 #
 # 用法：
 #   1) 先启动网关：teleagent-proxy\start.cmd
@@ -7,7 +7,7 @@
 #   3) 设置环境变量 TA_KEY=dummy（网关没开 TA_API_KEY 时值随意）
 #   4) codex exec "你好"
 
-model = "chat-flash"          # chat-flash x0.2 / chat-pro x0.6 / chat-flagship x1.0
+model = "chat-flash"          # 当前倍率：chat-flash x0.1 / chat-pro x0.3 / chat-flagship x1.0（以桌面端目录为准）
 model_provider = "custom"
 model_reasoning_effort = "low"
 experimental_use_freeform_apply_patch = true

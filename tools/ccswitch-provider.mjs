@@ -9,8 +9,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { resolveOwner, accountDir, readJson } from '../lib/paths.mjs';
 
 const DB = path.join(os.homedir(), '.cc-switch', 'cc-switch.db');
+const CODEX_HOME = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
 const BASE_URL = process.env.TA_BASE_URL || 'http://127.0.0.1:8787';
 const TOKEN = process.env.TA_API_KEY || 'sk-teleagent-local';
 const argv = process.argv.slice(2);
@@ -28,6 +30,97 @@ if (!['claude', 'codex'].includes(appType)) {
   process.exit(1);
 }
 
+// 旧实现把 Codex 的模型清单写死成 3 个 chat-*；TeleAgent 桌面端后来新增了
+// xing4.1-preview / qwen4-max / kimi-k3.1-pro-a / deepseek-* 等模型，写死的清单会让它们
+// 在 Codex 的模型选择器里根本不出现。这里直接读桌面端下发的 model-catalog.json
+// （与 server / kernel 用的是同一份），保持模型、显示名和上下文长度同步。
+const FALLBACK_CODEX_MODELS = [
+  { model: 'chat-pro', displayName: 'TeleAgent 智能 x0.3', contextWindow: 400000, inputModalities: ['text'] },
+  { model: 'chat-flagship', displayName: 'TeleAgent 旗舰 x1.0', contextWindow: 400000, inputModalities: ['text'] },
+  { model: 'chat-flash', displayName: 'TeleAgent 极速 x0.1', contextWindow: 400000, inputModalities: ['text'] },
+];
+
+function teleagentCodexModels() {
+  try {
+    const owner = resolveOwner();
+    const catalog = readJson(path.join(accountDir(owner), 'model-catalog.json'), null);
+    const groups = [...(catalog?.state?.catalog?.groups ?? [])].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+    const models = [];
+    for (const group of groups) {
+      const list = [...(group.models ?? [])].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+      for (const m of list) {
+        if (typeof m?.modelID !== 'string' || !m.modelID) continue;
+        const mult = m.creditMultiplier === undefined || m.creditMultiplier === null ? '' : ` x${m.creditMultiplier}`;
+        const tag = (m.tags ?? []).find((t) => t?.key === 'limited_time_free')?.label;
+        const suffix = mult || (tag ? `（${tag}）` : '');
+        const contextWindow = Number(m.limits?.context);
+        models.push({
+          model: m.modelID,
+          displayName: `TeleAgent ${m.displayName || m.modelID}${suffix}`,
+          contextWindow: Number.isFinite(contextWindow) && contextWindow > 0 ? contextWindow : 400000,
+          inputModalities: ['text'],
+        });
+      }
+    }
+    return models.length > 0 ? models : FALLBACK_CODEX_MODELS;
+  } catch {
+    return FALLBACK_CODEX_MODELS;
+  }
+}
+
+const codexModels = appType === 'codex' ? teleagentCodexModels() : [];
+
+/**
+ * 当前活动 Codex 配置确实指向本代理时，把刚生成的模型清单同步到 CC Switch 的
+ * 实时模型目录文件。Codex Desktop 启动时读取它；不重启不会生效。
+ *
+ * 配置若指向别家（例如官方 OpenAI），这里不动它——等用户在 CC Switch 里真正切过来时，
+ * CC Switch 会用数据库里的新清单重新生成，避免把两个供应商的模型混在一起。
+ */
+function refreshLiveCodexCatalog() {
+  if (appType !== 'codex' || codexModels.length === 0) return null;
+  const configFile = path.join(CODEX_HOME, 'config.toml');
+  if (!fs.existsSync(configFile)) return null;
+  const config = fs.readFileSync(configFile, 'utf8');
+
+  const providerName = /^\s*model_provider\s*=\s*["']([^"']+)["']/m.exec(config)?.[1];
+  if (!providerName) return null;
+  const escaped = providerName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const section = new RegExp(`\\[model_providers\\.${escaped}\\]\\s*([\\s\\S]*?)(?=\\n\\[|$)`).exec(config)?.[1] ?? '';
+  const liveBase = /base_url\s*=\s*["']([^"']+)["']/.exec(section)?.[1];
+  const ours = new Set([
+    `${BASE_URL}/v1`,
+    `${BASE_URL.replace(/\/\/127\.0\.0\.1(?=[:/]|$)/, '//localhost')}/v1`,
+  ]);
+  if (!liveBase || !ours.has(liveBase)) return null;
+
+  const catalogName = /^\s*model_catalog_json\s*=\s*["']([^"']+)["']/m.exec(config)?.[1];
+  if (!catalogName) return null;
+  const catalogFile = path.resolve(CODEX_HOME, catalogName);
+  let current;
+  try {
+    current = JSON.parse(fs.readFileSync(catalogFile, 'utf8'));
+  } catch {
+    return null;
+  }
+  const template = Array.isArray(current?.models) ? current.models.find((m) => m?.base_instructions) : null;
+  if (!template) return null;
+
+  const models = codexModels.map((m, index) => ({
+    ...template,
+    slug: m.model,
+    display_name: m.displayName,
+    description: m.displayName,
+    context_window: m.contextWindow,
+    max_context_window: m.contextWindow,
+    priority: 1000 + index,
+  }));
+  const backup = `${catalogFile}.bak-${Date.now()}`;
+  fs.copyFileSync(catalogFile, backup);
+  fs.writeFileSync(catalogFile, `${JSON.stringify({ ...current, models }, null, 2)}\n`, 'utf8');
+  return { file: catalogFile, backup, count: models.length };
+}
+
 const CODEX_MODEL = process.env.TA_CODEX_MODEL || 'chat-pro';
 const PROVIDER_ID = appType === 'codex' ? 'teleagent-local-proxy-codex' : 'teleagent-local-proxy';
 const NAME = appType === 'codex' ? 'TeleAgent 本地反代 (Codex)' : 'TeleAgent 本地反代';
@@ -41,6 +134,7 @@ const settingsConfig = appType === 'codex'
         'model_reasoning_effort = "low"',
         'experimental_use_freeform_apply_patch = true',
         'disable_response_storage = true',
+        'model_catalog_json = "cc-switch-model-catalog.json"',
         '',
         '[model_providers.custom]',
         'name = "TeleAgent"',
@@ -49,13 +143,7 @@ const settingsConfig = appType === 'codex'
         'requires_openai_auth = false',
         '',
       ].join('\n'),
-      modelCatalog: {
-        models: [
-          { model: 'chat-pro', displayName: 'TeleAgent 智能 x0.6', contextWindow: 400000, inputModalities: ['text'] },
-          { model: 'chat-flash', displayName: 'TeleAgent 极速 x0.2', contextWindow: 400000, inputModalities: ['text'] },
-          { model: 'chat-flagship', displayName: 'TeleAgent 旗舰 x1.0', contextWindow: 400000, inputModalities: ['text'] },
-        ],
-      },
+      modelCatalog: { models: codexModels },
     }
   : {
       env: {
@@ -73,6 +161,10 @@ const display = JSON.parse(JSON.stringify(settingsConfig));
 if (display.auth?.OPENAI_API_KEY) display.auth.OPENAI_API_KEY = masked;
 if (display.env?.ANTHROPIC_AUTH_TOKEN) display.env.ANTHROPIC_AUTH_TOKEN = masked;
 console.log(JSON.stringify({ id: PROVIDER_ID, name: NAME, app_type: appType, settings_config: display }, null, 2));
+if (appType === 'codex') {
+  console.log(`\nCodex 模型清单（${codexModels.length} 个，来自已安装的 TeleAgent 模型目录，取不到时用内置兜底）：`);
+  for (const m of codexModels) console.log(`  - ${m.model}  ${m.displayName}  (context ${m.contextWindow})`);
+}
 
 if (!fs.existsSync(DB)) {
   console.log('\n找不到 cc-switch.db（%USERPROFILE%\\.cc-switch\\cc-switch.db），请先启动一次 CC Switch。');
@@ -161,10 +253,31 @@ if (!apply) {
 }
 
 console.log(`已备份 → ${result.backup}`);
+
+let liveCatalog = null;
+if (appType === 'codex') {
+  try {
+    liveCatalog = refreshLiveCodexCatalog();
+  } catch (err) {
+    console.warn(`\n同步 Codex 实时模型目录失败：${err.message}`);
+  }
+}
+if (liveCatalog) {
+  console.log(`已同步 Codex 实时模型目录（${liveCatalog.count} 个）→ ${liveCatalog.file}`);
+  console.log(`  （备份：${liveCatalog.backup}）`);
+}
+
 const tab = appType === 'codex' ? 'Codex' : 'Claude';
 console.log(`\n完成。打开 CC Switch → ${tab} 标签页即可看到「${NAME}」` +
   (alsoSwitch ? '（已设为当前）' : '，点一下切过去即可'));
 console.log(appType === 'codex'
   ? `切过去后 Codex 会请求 ${BASE_URL}/v1/responses`
   : `切过去后 Claude Code 会收到 ANTHROPIC_BASE_URL=${BASE_URL}`);
+
+console.log(`\n⚠ 切换供应商后，已经在运行的 ${tab} 必须重启（Codex Desktop 至少新建会话）才会读取新配置。`);
+if (appType === 'codex') {
+  console.log('  Codex Desktop 只在启动时加载 model_provider；旧会话/旧进程仍会把 chat-* 发到');
+  console.log('  api.openai.com，返回 401 “Missing bearer or basic authentication in header”，');
+  console.log('  表现就是“无法连接模型/连不上模型”。重启 Codex 后再打开新会话即可。');
+}
 

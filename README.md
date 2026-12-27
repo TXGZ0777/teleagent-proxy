@@ -40,7 +40,7 @@ node server.mjs
 ```
 [teleagent] 账号 <你的昵称> · kernel 3.0.0-dev-...
 [teleagent] OpenAI 兼容端点: http://127.0.0.1:8787/v1
-[teleagent] 模型: chat-pro, chat-flagship, chat-flash
+[teleagent] 模型: chat-pro, chat-flagship, chat-flash, xing4.1-preview, …（以桌面端模型目录为准）
 [teleagent] API 密钥: 0 启用 / 0 总数 · ...\runtime\config\api-keys.json
 [teleagent] 管理台: http://127.0.0.1:8787/admin
 ```
@@ -201,22 +201,53 @@ node tools/ccswitch-provider.mjs --app claude --apply   # Claude 那条同理
 ```json
 {
   "auth": { "OPENAI_API_KEY": "sk-teleagent-local" },
-  "config": "model_provider = \"custom\"\nmodel = \"chat-pro\"\n[model_providers.custom]\nname = \"TeleAgent\"\nbase_url = \"http://127.0.0.1:8787/v1\"\nwire_api = \"responses\"\nrequires_openai_auth = false\n",
-  "modelCatalog": { "models": [ { "model": "chat-pro", "displayName": "TeleAgent 智能 x0.6", "contextWindow": 400000 } ] }
+  "config": "model_provider = \"custom\"\nmodel = \"chat-pro\"\nmodel_catalog_json = \"cc-switch-model-catalog.json\"\n[model_providers.custom]\nname = \"TeleAgent\"\nbase_url = \"http://127.0.0.1:8787/v1\"\nwire_api = \"responses\"\nrequires_openai_auth = false\n",
+  "modelCatalog": { "models": [ { "model": "chat-pro", "displayName": "TeleAgent 智能 x0.3", "contextWindow": 400000 } ] }
 }
 ```
 
-打开 CC Switch → Codex → 选「TeleAgent 本地反代 (Codex)」切过去即可。
+`--apply` 时工具会直接读取桌面端的 `model-catalog.json`，把**全部**模型写进 CC Switch 的
+`modelCatalog`（当前 7 个，见下节），并按桌面端目录填写上下文长度；取不到目录时才退回内置的
+3 个 `chat-*`。写入后打开 CC Switch → Codex → 选「TeleAgent 本地反代 (Codex)」切过去。
+
+### ⚠ 切完供应商后，Codex 还要重启
+
+**Codex Desktop 只在启动时加载 `model_provider`；已运行的进程即使看到新模型目录，也会继续用
+旧的 provider。** 如果切换时 Codex 已经开着，在模型选择器里选 `chat-*` 后请求仍会发给
+`api.openai.com`，返回：
+
+```
+unexpected status 401 Unauthorized: Missing bearer or basic authentication in header,
+url: https://api.openai.com/v1/responses
+```
+
+表现就是「无法连接模型 / 连不上模型」，而本代理其实**一条请求都没收到**。正确顺序：
+
+1. 在 CC Switch 里切到「TeleAgent 本地反代 (Codex)」；
+2. **完全退出 Codex Desktop 再重新打开**，或者至少新建一个会话（旧会话可能还记着
+   `model_provider_id: openai`）；
+3. 用 `codex exec --skip-git-repo-check "只回答两个字：收到"` 核对：启动信息里应显示
+   `provider: custom`、`model: chat-flagship`（或你选的模型）。
+
+`tools/ccswitch-provider.mjs --apply` 在当前 Codex 配置确实指向本代理时，还会同步刷新
+`~/.codex/cc-switch-model-catalog.json`（自动备份），所以新模型重启 Codex 后就能在模型选择器里
+看到；配置指向别家时不会动它，等 CC Switch 切换时再生成。
 
 ## 模型
 
 | modelID | 名称 | 上下文 | 输出 | 积分倍率 | 建议 |
 |---|---|---|---|---|---|
-| `chat-flash` | 极速 | 400K | 65536 | x0.2 | 日常首选，最省 |
-| `chat-pro` | 智能 | 400K | 65536 | x0.6 | 复杂任务 |
+| `chat-flash` | 极速 | 400K | 65536 | x0.1 | 日常首选，最省 |
+| `chat-pro` | 智能 | 400K | 65536 | x0.3 | 复杂任务 |
 | `chat-flagship` | 旗舰 | 400K | 65536 | x1.0 | 短问答别用，烧积分 |
+| `xing4.1-preview` | Xing4.1-Preview | 1M | 128K | 限时免费 | 长程任务 / 前端代码 |
+| `qwen4-max` | Qwen4-Max | 1M | 65536 | x1.7 | 复杂任务 |
+| `kimi-k3.1-pro-a` | Kimi K3.1 Pro | 1M | 65536 | x2.3 | 复杂任务 / 专业工作 |
+| `deepseek-v4.1-flash-1214-53zmyk` | DeepSeek V4.1 Flash 1214 | 1M | 65536 | x0.4 | 通用旗舰 |
 
-模型清单来自桌面端 `users/<scope>/model-catalog.json`，桌面端下发新模型后重启代理即可生效。
+模型清单和倍率来自桌面端 `users/<scope>/model-catalog.json`（会随桌面端更新而变化），桌面端下发
+新模型后重启代理即可生效。`GET /v1/models` 除了 `id` 还会返回显示名、`context_window`、
+`max_output_tokens`，DSH 等支持模型发现的客户端可以直接读到完整元数据。
 
 ## 接口
 
@@ -394,7 +425,7 @@ Windows 版与 macOS 版差异不大，但登录态来源不同：
 - **文件水印**：kernel 的 
 eport_final_files 会给产出文件追加「AI生成」，已加入禁用表（默认不会出现）；如自行放行 kernel 工具需注意。
 - **每轮固定开销**：kernel 会带自己的系统提示词与工具 schema（实测单轮 ~1.0–1.2 万 input tokens），
-  按 `chat-flash` x0.2 计也不便宜；工具多轮时每轮都要重发。
+  按 `chat-flash` x0.1 计也不便宜；工具多轮时每轮都要重发。
 - **依赖桌面端登录**：JWT 过期（约 30 天）后需在桌面端重新登录；换账号后重启代理即可。
 - **依赖逆向**：桌面端升级可能改 kernel 协议，升级后先跑 `node tools/doctor.mjs`。
 - **仅 Windows 验证**：macOS 路径在 `lib/paths.mjs` 里预留了 `TeleAgent` 二进制名，但未实测。
@@ -430,7 +461,7 @@ eport_final_files 会给产出文件追加「AI生成」，已加入禁用表（
 | `web/admin.html` | 管理台单页（原生 JS，无外部依赖） |
 | `lib/paths.mjs` | TeleAgent 目录探测 |
 | `tools/doctor.mjs` | 环境自检 |
-| `tools/ccswitch-provider.mjs` | 把本网关注册成 CC Switch 供应商（`--app claude|codex`） |
+| `tools/ccswitch-provider.mjs` | 把本网关注册成 CC Switch 供应商（`--app claude|codex`）；Codex 的模型清单取桌面端目录并同步实时 catalog |
 | `examples/codex-config.toml` | Codex 直连本网关的配置样例 |
 | `tools/probe-kernel.mjs` | 最小链路探针（不经过 shim） |
 | `tools/probe-tools.mjs` | 工具注册表探针（验证 MCP 挂载与内置工具开关） |
